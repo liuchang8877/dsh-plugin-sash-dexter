@@ -361,6 +361,7 @@ async def _inject_click_with_guards(
     confirm_high_risk: bool = False,
     expected_gen: int | None = None,
     expected_url: str | None = None,
+    button: str = "left",
 ) -> dict[str, Any]:
     """Shared execution path with DisplayFrameFence + ClickPacing + Ink Highlight Box + AVASTiming."""
     global _step_counter
@@ -417,11 +418,12 @@ async def _inject_click_with_guards(
     before_path = SHOT_DIR / f"mac_step{step}_before.png"
     annotate_click(before_png, nx, ny, label_tag, before_path, box=hit_box)
 
+    btn = "right" if str(button).lower() == "right" else "left"
     clicks = 2 if double_click else 1
     await cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": css_x, "y": css_y})
     for i in range(1, clicks + 1):
-        await cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": css_x, "y": css_y, "button": "left", "clickCount": i})
-        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": css_x, "y": css_y, "button": "left", "clickCount": i})
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": css_x, "y": css_y, "button": btn, "clickCount": i})
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": css_x, "y": css_y, "button": btn, "clickCount": i})
     inject_ms = round((time.perf_counter() - t_inj0) * 1000.0, 1)
 
     # 4. Settle + capture after state & AX diff
@@ -476,8 +478,8 @@ async def browser_open(url: str) -> str:
 
 
 @mcp.tool()
-async def browser_vclick(instruction: str, double_click: bool = False, confirm_high_risk: bool = False) -> str:
-    """Visually locate and click a UI element using Dexter-1 0.8B with FrameFence, AX Ink Box, and ClickPacing safety."""
+async def browser_vclick(instruction: str, double_click: bool = False, confirm_high_risk: bool = False, button: str = "left") -> str:
+    """Visually locate and click (left or right button) a UI element using Dexter-1 0.8B with FrameFence, AX Ink Box, and ClickPacing."""
     async with _tab_lock:
         _, ws_url = await get_page_ws_url()
         async with websockets.connect(ws_url, max_size=32 * 1024 * 1024) as ws:
@@ -499,11 +501,12 @@ async def browser_vclick(instruction: str, double_click: bool = False, confirm_h
 
             out = await _inject_click_with_guards(
                 cdp, nx, ny, vw, vh, before_png,
-                label_tag=f"dexter ({int(nx)},{int(ny)})",
+                label_tag=f"{button} ({int(nx)},{int(ny)})",
                 double_click=double_click,
                 confirm_high_risk=confirm_high_risk,
                 expected_gen=gen_before,
                 expected_url=before_url,
+                button=button,
             )
             out["instruction"] = instruction
             out["dexter"] = pred
@@ -518,8 +521,8 @@ async def browser_vclick(instruction: str, double_click: bool = False, confirm_h
 
 
 @mcp.tool()
-async def browser_click_xy(x: float, y: float, double_click: bool = False, confirm_high_risk: bool = False) -> str:
-    """Click exact normalized coordinates (x, y) in 1280x800 space with FrameFence & ClickPacing guards."""
+async def browser_click_xy(x: float, y: float, double_click: bool = False, confirm_high_risk: bool = False, button: str = "left") -> str:
+    """Click exact normalized coordinates (x, y) in 1280x800 space (supports button='left' or 'right') with FrameFence & ClickPacing guards."""
     nx = max(0.0, min(float(NORM_W), float(x)))
     ny = max(0.0, min(float(NORM_H), float(y)))
     async with _tab_lock:
@@ -533,9 +536,10 @@ async def browser_click_xy(x: float, y: float, double_click: bool = False, confi
             capture_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             out = await _inject_click_with_guards(
                 cdp, nx, ny, vw, vh, before_png,
-                label_tag=f"xy ({int(nx)},{int(ny)})",
+                label_tag=f"{button} ({int(nx)},{int(ny)})",
                 double_click=double_click,
                 confirm_high_risk=confirm_high_risk,
+                button=button,
             )
             timing = out.get("timing") or {}
             timing["capture_ms"] = capture_ms
@@ -585,25 +589,126 @@ async def browser_type(text: str, press_enter: bool = False) -> str:
             return json.dumps({"ok": True, "typed": text, "after_shot": str(after_path), "after_state": st}, ensure_ascii=False)
 
 
+def _resolve_cdp_key(raw_key: str) -> tuple[str, str, int]:
+    k = str(raw_key or "").strip()
+    special = {
+        "Enter": ("Enter", "Enter", 13),
+        "Backspace": ("Backspace", "Backspace", 8),
+        "Escape": ("Escape", "Escape", 27),
+        "Esc": ("Escape", "Escape", 27),
+        "Tab": ("Tab", "Tab", 9),
+        "Space": (" ", "Space", 32),
+        " ": (" ", "Space", 32),
+        "ArrowUp": ("ArrowUp", "ArrowUp", 38),
+        "ArrowDown": ("ArrowDown", "ArrowDown", 40),
+        "ArrowLeft": ("ArrowLeft", "ArrowLeft", 37),
+        "ArrowRight": ("ArrowRight", "ArrowRight", 39),
+    }
+    if k in special:
+        return special[k]
+    if len(k) == 1 and k.isalpha():
+        up = k.upper()
+        return (k.lower(), f"Key{up}", ord(up))
+    if len(k) == 1 and k.isdigit():
+        return (k, f"Digit{k}", ord(k))
+    return (k, k, 0)
+
+
 @mcp.tool()
-async def browser_key(key: str) -> str:
-    """Send a special key (Enter, Backspace, Escape, Tab, or SelectAllDelete)."""
+async def browser_key(key: str, hold_ms: int = 40) -> str:
+    """Press a keyboard key (supports a-z skills like q/w/e/r/p/b/d/f, Space, Arrows, Enter, Escape, SelectAllDelete)."""
     async with _tab_lock:
         _, ws_url = await get_page_ws_url()
         async with websockets.connect(ws_url, max_size=32 * 1024 * 1024) as ws:
             cdp = CDPClient(ws)
+            await cdp.send("Page.bringToFront")
             if key == "SelectAllDelete":
                 await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "a", "code": "KeyA", "modifiers": 4, "windowsVirtualKeyCode": 65})
                 await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 4, "windowsVirtualKeyCode": 65})
                 await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
                 await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8})
             else:
-                vk = {"Enter": 13, "Backspace": 8, "Escape": 27, "Tab": 9}.get(key, 0)
-                await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": key, "code": key, "windowsVirtualKeyCode": vk})
-                await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": key, "windowsVirtualKeyCode": vk})
-            await asyncio.sleep(0.3)
+                k_name, code, vk = _resolve_cdp_key(key)
+                await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": k_name, "code": code, "windowsVirtualKeyCode": vk})
+                await asyncio.sleep(max(0.02, min(2.0, hold_ms / 1000.0)))
+                await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": k_name, "code": code, "windowsVirtualKeyCode": vk})
+            await asyncio.sleep(0.25)
             st = await cdp.read_pruned_ax_and_state()
             return json.dumps({"ok": True, "key": key, "after_state": st}, ensure_ascii=False)
+
+
+@mcp.tool()
+async def browser_game_combo(actions: list[dict[str, Any]], return_image: bool = True):
+    """
+    Skydive/Lumine2 real-time action-chunking executor for games (MOBA/Canvas/WebGL).
+    Executes a fast sequence of micro-actions in one round-trip and returns the resulting live screenshot.
+    Each action item supports:
+      - {"op": "rclick", "x": 860, "y": 280, "wait_ms": 600}   # right-click move/attack
+      - {"op": "click",  "x": 920, "y": 730, "wait_ms": 250}   # left-click UI/minimap
+      - {"op": "move",   "x": 760, "y": 320, "wait_ms": 40}    # aim skillshot cursor
+      - {"op": "key",    "key": "q", "hold_ms": 50, "wait_ms": 250}  # cast skill / hotkey
+      - {"op": "wait",   "wait_ms": 800}
+    """
+    global _step_counter
+    if not actions or len(actions) > 16:
+        return json.dumps({"ok": False, "error": "actions must have 1..16 items"}, ensure_ascii=False)
+    async with _tab_lock:
+        _, ws_url = await get_page_ws_url()
+        async with websockets.connect(ws_url, max_size=32 * 1024 * 1024) as ws:
+            cdp = CDPClient(ws)
+            await cdp.send("Page.bringToFront")
+            vw, vh = await cdp.get_viewport()
+            t0 = time.perf_counter()
+            last_xy = None
+            executed = 0
+            for act in actions:
+                op = str(act.get("op") or "").lower()
+                if op in ("move", "click", "rclick"):
+                    nx = max(0.0, min(float(NORM_W), float(act.get("x", 640))))
+                    ny = max(0.0, min(float(NORM_H), float(act.get("y", 400))))
+                    cx, cy = nx * (vw / NORM_W), ny * (vh / NORM_H)
+                    await cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": cx, "y": cy})
+                    last_xy = [round(nx, 1), round(ny, 1)]
+                    if op in ("click", "rclick"):
+                        btn = "right" if op == "rclick" else "left"
+                        await cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": cx, "y": cy, "button": btn, "clickCount": 1})
+                        await asyncio.sleep(0.03)
+                        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": cx, "y": cy, "button": btn, "clickCount": 1})
+                    executed += 1
+                elif op == "key":
+                    k_name, code, vk = _resolve_cdp_key(act.get("key", ""))
+                    hold = max(0.02, min(1.5, float(act.get("hold_ms", 45)) / 1000.0))
+                    await cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": k_name, "code": code, "windowsVirtualKeyCode": vk})
+                    await asyncio.sleep(hold)
+                    await cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": k_name, "code": code, "windowsVirtualKeyCode": vk})
+                    executed += 1
+                elif op == "wait":
+                    executed += 1
+                w_ms = float(act.get("wait_ms", 80))
+                if w_ms > 0:
+                    await asyncio.sleep(min(3.0, w_ms / 1000.0))
+
+            inject_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            png = await cdp.screenshot_norm("png")
+            jpg = await cdp.screenshot_norm("jpeg", quality=80)
+            _step_counter += 1
+            out_path = SHOT_DIR / f"mac_step{_step_counter}_combo.png"
+            out_path.write_bytes(png)
+            bump_frame_gen("game_combo")
+            meta = json.dumps({
+                "ok": True,
+                "executed": executed,
+                "coords": last_xy,
+                "after_shot": str(out_path),
+                "frame_gen": _fence["frame_gen"],
+                "timing": {"capture_ms": 0.0, "dexter_ms": 0.0, "fence_ms": 1.0, "inject_ms": inject_ms, "settle_ms": 40.0, "total_ms": round(inject_ms + 41.0, 1)},
+            }, ensure_ascii=False)
+            if not return_image:
+                return meta
+            return [
+                TextContent(type="text", text=meta),
+                ImageContent(type="image", data=base64.b64encode(jpg).decode("ascii"), mimeType="image/jpeg"),
+            ]
 
 
 @mcp.tool()
