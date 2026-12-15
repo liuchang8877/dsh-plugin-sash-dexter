@@ -1,0 +1,33 @@
+# dsh 0.3 Profile Patch — SASH Dual-Window + Dexter-1 0.8B Browser Plugin
+# Place at: $DSH_HOME/profiles/headless/cordis.patch.yml
+
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+
+- insert:
+    # 1. Visual Browser MCP (8001 = Mac visible Chrome via SSH reverse tunnel; 8000 = Linux headless Chromium)
+    - id: dexter-browser-mcp
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: dexter_browser
+        transport: streamable-http
+        url: http://127.0.0.1:8001/mcp
+        toolCallTimeoutMs: 120000
+        failOnStartupError: false
+        reconnect:
+          enabled: true
+          initialDelayMs: 1000
+          maxDelayMs: 30000
+          maxAttempts: 20
+
+    # 2. Native SASH + Dexter-1 Cordis Plugin (systemPrompt protocol + health & budget tools + safe publish guard)
+    - id: sash-dexter-browser
+      name: "dsh-plugin-sash-dexter"
+      config:
+        mcpUrl: http://127.0.0.1:8001/mcp
+        strategy: sash_web_compact_upper
+        thinkInterval: 4
+        safePublishGuard: true
+        uploadHint: xhs-demo-cover.png

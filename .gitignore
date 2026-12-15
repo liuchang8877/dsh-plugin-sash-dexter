@@ -1,0 +1,16 @@
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+!deploy/dexter-gateway/.env.example
+
+# Runtime state & virtualenvs
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+chrome-profile/
+local-shots/
+uploads/
+*.log
+.DS_Store

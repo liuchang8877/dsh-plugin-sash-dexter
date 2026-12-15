@@ -1,0 +1,30 @@
+{
+  "name": "dsh-plugin-sash-dexter",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness (dsh 0.3) Cordis plugin for Lumine2 SASH dual-window memory + Dexter-1 0.8B visual browser control with Dexter Studio UI.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "studio",
+    "mcp",
+    "deploy",
+    "examples",
+    "README.md"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.2"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    }
+  }
+}
