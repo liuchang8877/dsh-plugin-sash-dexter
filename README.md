@@ -17,7 +17,15 @@
 | **大脑（规划与验收）** | 独立 `dsh 0.3` (`deepseek-flash`) | 拆解多步任务、处理异常、验收结果 | 小红书 14 步实测缓存命中 **93.0%** |
 | **记忆（双窗省流）** | `sash_web_compact_upper` | 上窗只保留「精简 URL/状态 + Thought + Action」（~73–93 tok/步）；下窗只留最近 2 帧实时画面 | 50 步网页 5.5K DOM 省 **86.8%**（Lumine2 原版 68.0%；3～5 步思考间隔达 85.4%～87.9%） |
 | **小脑（视觉点击）** | `Dexter-1 0.8B`（OpenAI 兼容网关） | 直接看 `1280×800` 画面输出精确点击坐标 `(x, y)` | 双卡 RTX 4000 (8GB) 实测 **~770–790ms / 次**，支持双卡轮询并发 |
-| **执行器与工作台** | `mac_chrome_mcp.py` + `Dexter Studio` | 接管本机常规网络下的可见 Chrome，在 `http://127.0.0.1:8090` 实时展示进度、省流洞察与一键手动接管 | 彻底规避无头机房 IP 300012 风控，支持图文上传与安全发布护栏 |
+| **执行器与工作台** | `mac_chrome_mcp.py` + `Dexter Studio` | 接管本机常规网络下的可见 Chrome，在 `http://127.0.0.1:8090` 实时展示直播画布、虚拟光标、省流洞察与一键手动接管 | 彻底规避无头机房 IP 300012 风控，支持图文上传与代码级安全护栏 |
+
+### v0.2 借鉴 Skydive 逆向原理落地的 6 项核心升级（全跨平台，不依赖 macOS 私有 API）
+1. **实时低延迟画面流 + 帧代际栅栏 (`DisplayFrameFence`)**：`/frame.jpg` 与 `/stream.mjpg` 持续输出 `1280×800` 直播画面；页面跳转或用户手动抢占时立即递增 `frame_gen`，推理返回若发现画面已变更直接拦截过期点击（`StaleDisplayInput`）。
+2. **精简 AX 语义树增量 Diff + 混合定位**：每步 `~16ms` 提取可见交互控件（带精确 `1280×800` 包围盒与焦点状态）并只传相对上一帧的增量 Diff；常规控件走 `Dexter-1 0.8B`（`~0.79s`）快点，窄输入框/无文字图标自动回退 `browser_click_node / browser_click_xy`，彻底消灭死循环重试。
+3. **共享控制 (`Shared Control` + `input.nack` + `SecureInputFocus` + `ClickPacing`)**：用户点击停止/接管立即发送 `/nack` 推进帧代际并进入静默期；自动拦截密码框输入；命中「发布 / 删除 / 支付」等高危按钮时在代码层硬暂停，并在 Studio 弹出 **Guardian 审批浮窗** 等待人工放行或拦截。
+4. **本地 SQLite (`user_version=4`) + 跨会话 VFS 记忆**：插件内置零依赖 `node:sqlite`，持久化 `state`（乐观锁 `state_revision`）、`files`（`preferences.md` / `memory.md` / `task/notes.md`）与 `history_blobs`，并直接向 `dsh` 暴露 `sash_vfs_list` / `sash_vfs_read` / `sash_vfs_write` / `sash_history_page` 原生工具。
+5. **全链路分阶段耗时拆解 (`AVASTiming`)**：每步自动记录「截屏 → 0.8B 定位 → 帧栅栏校验 → 点击注入 → 页面稳定」毫秒级耗时，在「省流与记忆」视图一目了然。
+6. **虚拟光标与矢量标注 (`Ink Overlay`)**：画布上以平滑插值虚拟光标与目标控件高亮框直观呈现 AI 的落点意图。
 
 ---
 

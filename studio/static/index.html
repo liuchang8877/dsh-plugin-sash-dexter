@@ -190,26 +190,69 @@
     width: 7px; height: 7px; border-radius: 50%; background: #34d399; flex-shrink: 0;
   }
 
-  /* Crisp Target Crosshair */
+  /* Vector Ink Highlight Box + Gliding Virtual Cursor */
+  .ink-box {
+    position: absolute; pointer-events: none;
+    border: 2px solid var(--accent);
+    background: rgba(13, 110, 110, 0.10);
+    border-radius: 7px;
+    opacity: 0;
+    transition: left 220ms var(--ease), top 220ms var(--ease), width 220ms var(--ease), height 220ms var(--ease), opacity 180ms var(--ease);
+  }
+  .ink-box.show { opacity: 1; }
+  .ink-box.danger { border-color: var(--danger); background: rgba(220, 38, 38, 0.12); }
+
   .crosshair {
     position: absolute; pointer-events: none;
-    transform: translate(-50%, -50%) scale(0.92); opacity: 0;
-    transition: left 220ms var(--ease), top 220ms var(--ease), opacity 180ms var(--ease), transform 180ms var(--ease);
+    transform: translate(-3px, -3px); opacity: 0;
+    transition: left 260ms var(--ease), top 260ms var(--ease), opacity 180ms var(--ease);
+    z-index: 6;
   }
-  .crosshair.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-  .ch-ring {
-    width: 34px; height: 34px; border-radius: 50%;
-    border: 2px solid var(--danger); background: rgba(220, 38, 38, 0.12);
-  }
-  .ch-dot {
-    position: absolute; left: 50%; top: 50%; width: 6px; height: 6px;
-    border-radius: 50%; background: var(--danger); transform: translate(-50%, -50%);
-  }
+  .crosshair.show { opacity: 1; }
+  .vcursor-svg { filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.35)); display: block; }
   .ch-tag {
-    position: absolute; left: 22px; top: -12px; white-space: nowrap;
+    position: absolute; left: 20px; top: 14px; white-space: nowrap;
     background: rgba(17, 24, 39, 0.92); color: #fff;
     font-size: 12px; font-weight: 500; padding: 2px 8px; border-radius: 6px;
   }
+
+  /* ClickPacing Guardian Card Overlay (only shown on high-risk intercept) */
+  .guardian-card {
+    position: absolute; bottom: 16px; left: 50%;
+    transform: translate(-50%, 10px); opacity: 0; pointer-events: none;
+    width: min(440px, 90%);
+    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px);
+    border: 1px solid rgba(220, 38, 38, 0.25);
+    border-radius: 14px; padding: 14px 16px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    transition: opacity 200ms var(--ease), transform 220ms var(--ease);
+    z-index: 12;
+  }
+  .guardian-card.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+  .guardian-info { min-width: 0; }
+  .guardian-title { font-size: 13.5px; font-weight: 600; color: var(--danger); }
+  .guardian-sub { font-size: 12px; color: var(--ink-2); margin-top: 2px; }
+  .guardian-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  .g-btn {
+    height: 32px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink);
+    transition: background-color 150ms var(--ease), color 150ms var(--ease);
+  }
+  .g-btn:hover { background: var(--surface-soft); }
+  .g-btn.allow { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .g-btn.allow:hover { background: #b91c1c; }
+
+  /* 6-Stage AVASTiming Bar (Insights Tab) */
+  .timing-bar {
+    height: 8px; border-radius: 999px; overflow: hidden;
+    background: #e5e7eb; display: flex; gap: 1px;
+  }
+  .timing-bar span { display: block; height: 100%; }
+  .timing-meta {
+    display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; color: var(--ink-2);
+  }
+  .timing-meta b { color: var(--ink); font-weight: 600; }
 
   /* Spotlight-Style Floating Command Dock */
   .dock {
@@ -492,10 +535,22 @@
               <i class="pulse-dot"></i>
               <span id="stage-toast-text">准备中</span>
             </div>
+            <div class="ink-box" id="ink-box"></div>
             <div class="crosshair" id="crosshair">
-              <div class="ch-ring"></div>
-              <div class="ch-dot"></div>
+              <svg class="vcursor-svg" width="20" height="22" viewBox="0 0 20 22" fill="none">
+                <path d="M2.5 2L17.5 11.2L10.3 12.6L6.6 19.2L2.5 2Z" fill="#0d6e6e" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/>
+              </svg>
               <div class="ch-tag" id="ch-tag">点击位置</div>
+            </div>
+            <div class="guardian-card" id="guardian-card">
+              <div class="guardian-info">
+                <div class="guardian-title" id="guardian-title">已拦截高危操作</div>
+                <div class="guardian-sub" id="guardian-sub">ClickPacing 安全护栏等待你的确认</div>
+              </div>
+              <div class="guardian-actions">
+                <button class="g-btn" id="btn-guard-reject">拦截取消</button>
+                <button class="g-btn allow" id="btn-guard-allow">放行点击</button>
+              </div>
             </div>
           </div>
         </div>
@@ -581,6 +636,21 @@
             <div class="divider"></div>
 
             <div class="insight-head">
+              <span class="insight-label">端到端分阶段耗时</span>
+              <span style="font-size:12px;color:var(--ink-3)" id="fence-meta">FrameFence #1 · AX 8 节点</span>
+            </div>
+            <div class="timing-bar" id="timing-bar">
+              <span style="width:12%;background:#94a3b8"></span>
+              <span style="width:48%;background:#0d6e6e"></span>
+              <span style="width:40%;background:#cbd5e1"></span>
+            </div>
+            <div class="timing-meta" id="timing-meta">
+              <span>等待执行点击后展示真实耗时拆解</span>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="insight-head">
               <span class="insight-label">记忆窗口内容</span>
               <div class="seg" id="win-tabs">
                 <button data-w="upper" class="active" id="tab-upper">上窗精简 (0)</button>
@@ -653,8 +723,11 @@
 
   const liveImg = $("live-img");
   const emptyStage = $("empty-stage");
+  const inkBox = $("ink-box");
   const crosshair = $("crosshair");
   const chTag = $("ch-tag");
+  const guardianCard = $("guardian-card");
+  let livePolling = false;
   const cmdInput = $("cmd-input");
   const sendBtn = $("send-btn");
   const stopBtn = $("stop-btn");
@@ -869,14 +942,71 @@
       }
     }
 
-    if (v.coords && chosenShot && (running || viewMode === "before")) {
+    const sk = s.skydive || {};
+    const pg = sk.pending_guardian;
+    if (pg) {
+      $("guardian-title").textContent = `已拦截高危按钮「${pg.target_label || "发布/删除"}」`;
+      $("guardian-sub").textContent = "ClickPacing 代码级护栏已暂停点击，确认后再放行";
+      guardianCard.classList.add("show");
+    } else {
+      guardianCard.classList.remove("show");
+    }
+
+    const box = v.box || (pg && pg.box);
+    if (box && box.length === 4 && box[2] > 4 && (running || viewMode === "before" || pg)) {
+      inkBox.style.left = `${(box[0] / 1280) * 100}%`;
+      inkBox.style.top = `${(box[1] / 800) * 100}%`;
+      inkBox.style.width = `${(box[2] / 1280) * 100}%`;
+      inkBox.style.height = `${(box[3] / 800) * 100}%`;
+      inkBox.className = "ink-box show" + (pg ? " danger" : "");
+    } else {
+      inkBox.className = "ink-box";
+    }
+
+    if (v.coords && chosenShot && (running || viewMode === "before" || pg)) {
       const [cx, cy] = v.coords;
       crosshair.style.left = `${(cx / 1280) * 100}%`;
       crosshair.style.top = `${(cy / 800) * 100}%`;
-      chTag.textContent = v.latency_ms ? `${(v.latency_ms / 1000).toFixed(2)}s 命中` : `${Math.round(cx)}, ${Math.round(cy)}`;
+      chTag.textContent = pg ? `已拦截 · ${pg.target_label}` : (v.latency_ms ? `${(v.latency_ms / 1000).toFixed(2)}s 命中` : `${Math.round(cx)}, ${Math.round(cy)}`);
       crosshair.classList.add("show");
     } else {
       crosshair.classList.remove("show");
+    }
+
+    $("fence-meta").textContent = `FrameFence #${sk.frame_gen || 1} · AX ${sk.ax_count || 0} 节点${sk.nack_count ? ` · NACK ${sk.nack_count}` : ""}`;
+    const tm = sk.last_timing || v.timing || {};
+    if (tm.total_ms) {
+      const tot = Math.max(1, tm.total_ms);
+      const pCap = Math.max(4, Math.round(((tm.capture_ms || 0) / tot) * 100));
+      const pDex = Math.max(8, Math.round(((tm.dexter_ms || 0) / tot) * 100));
+      const pFen = Math.max(3, Math.round((((tm.fence_ms || 0) + (tm.inject_ms || 0)) / tot) * 100));
+      const pSet = Math.max(4, 100 - pCap - pDex - pFen);
+      $("timing-bar").innerHTML = `
+        <span style="width:${pCap}%;background:#94a3b8" title="截屏"></span>
+        <span style="width:${pDex}%;background:#0d6e6e" title="Dexter-1 0.8B"></span>
+        <span style="width:${pFen}%;background:#0f172a" title="帧栅栏+注入"></span>
+        <span style="width:${pSet}%;background:#cbd5e1" title="页面稳定"></span>
+      `;
+      $("timing-meta").innerHTML = `
+        <span>截屏 <b>${Math.round(tm.capture_ms || 0)}ms</b></span>
+        <span>0.8B 定位 <b>${Math.round(tm.dexter_ms || 0)}ms</b></span>
+        <span>栅栏+注入 <b>${Math.round((tm.fence_ms || 0) + (tm.inject_ms || 0))}ms</b></span>
+        <span>总计 <b>${(tot / 1000).toFixed(2)}s</b></span>
+      `;
+    }
+
+    if (sk.live_stream && !livePolling) {
+      livePolling = true;
+      setInterval(() => {
+        if (document.hidden || viewMode !== "after" || (state && state.skydive && state.skydive.pending_guardian)) return;
+        const probe = new Image();
+        probe.onload = () => {
+          emptyStage.style.display = "none";
+          liveImg.style.display = "block";
+          liveImg.src = probe.src;
+        };
+        probe.src = `/api/frame?t=${Date.now()}`;
+      }, 900);
     }
 
     const mem = s.memory || {};
@@ -963,6 +1093,8 @@
 
   $("btn-sync").onclick = () => fetch("/api/sync").catch(() => {});
   $("btn-reset").onclick = () => postJson("/api/reset", {});
+  $("btn-guard-reject").onclick = () => postJson("/api/guardian/resolve", { decision: "reject" });
+  $("btn-guard-allow").onclick = () => postJson("/api/guardian/resolve", { decision: "approve" });
 
   const openDrawer = open => {
     $("drawer").classList.toggle("open", open);

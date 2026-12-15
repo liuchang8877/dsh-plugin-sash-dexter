@@ -742,11 +742,19 @@ class SkydiveAgentController:
             "after_shot": "",
             "active_shot": "",
             "coords": None,
+            "box": None,
+            "target_label": "",
             "device": "",
             "latency_ms": 0.0,
             "last_instruction": "",
             "task_status_probs": None,
+            "frame_gen": 1,
+            "ax_count": 0,
+            "timing": {},
         }
+        self._pending_guardian: Optional[Dict[str, Any]] = None
+        self._nack_count: int = 0
+        self._last_timing: Dict[str, Any] = {}
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=100)
@@ -785,16 +793,81 @@ class SkydiveAgentController:
             "current_goal": self._current_goal,
             "latest_view": self._latest_view,
             "memory": self.memory.snapshot(),
+            "skydive": {
+                "frame_gen": self._latest_view.get("frame_gen", 1),
+                "ax_count": self._latest_view.get("ax_count", 0),
+                "nack_count": self._nack_count,
+                "pending_guardian": self._pending_guardian,
+                "last_timing": self._last_timing,
+                "live_stream": BROWSER_TARGET["mode"] == "mac",
+            },
         }
+
+    def _local_mcp_http(self, subpath: str, method: str = "GET", payload: Optional[Dict[str, Any]] = None, timeout: int = 12) -> Dict[str, Any]:
+        base = LOCAL_MCP_URL.rsplit("/mcp", 1)[0]
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if data is not None else {}
+        req = urllib.request.Request(f"{base}{subpath}", data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def send_nack(self) -> Dict[str, Any]:
+        self._cancel_event.set()
+        self._kill_active_proc()
+        self._pending_guardian = None
+        self._nack_count += 1
+        res: Dict[str, Any] = {"ok": True, "nack_count": self._nack_count}
+        if BROWSER_TARGET["mode"] == "mac":
+            try:
+                res = self._local_mcp_http("/nack", method="POST", payload={})
+                self._latest_view["frame_gen"] = res.get("frame_gen", self._latest_view.get("frame_gen", 1))
+            except Exception:
+                pass
+        self._status = "idle"
+        self.emit("state", self.state_snapshot())
+        return res
+
+    def resolve_guardian(self, decision: str) -> Dict[str, Any]:
+        self._pending_guardian = None
+        if BROWSER_TARGET["mode"] != "mac":
+            self.emit("state", self.state_snapshot())
+            return {"ok": True, "decision": decision}
+        res = self._local_mcp_http("/guardian/resolve", method="POST", payload={"decision": decision}, timeout=20)
+        inner = res.get("result") or {}
+        if isinstance(inner, dict) and inner.get("after_state"):
+            st = inner["after_state"]
+            self._latest_view.update({
+                "url": st.get("url", self._latest_view.get("url", "")),
+                "title": st.get("title", self._latest_view.get("title", "")),
+                "after_shot": inner.get("after_shot", ""),
+                "active_shot": inner.get("after_shot", ""),
+                "frame_gen": st.get("frame_gen", self._latest_view.get("frame_gen", 1)),
+                "ax_count": st.get("ax_count", self._latest_view.get("ax_count", 0)),
+                "box": inner.get("box"),
+            })
+        self.emit("state", self.state_snapshot())
+        return res
 
     def direct_click_xy(self, x: float, y: float) -> Dict[str, Any]:
         if self._running:
-            self._cancel_event.set()
-            self._kill_active_proc()
+            self.send_nack()
         res = self.mcp.call_tool("browser_click_xy", {"x": x, "y": y})
+        if res.get("guardian_required"):
+            self._pending_guardian = res.get("guardian")
+            self._latest_view.update({
+                "before_shot": res.get("before_shot", ""),
+                "active_shot": res.get("before_shot", ""),
+                "coords": [x, y],
+                "box": res.get("box"),
+                "target_label": (res.get("guardian") or {}).get("target_label", ""),
+            })
+            self.emit("state", self.state_snapshot())
+            return {"ok": False, "guardian_required": True, "guardian": self._pending_guardian}
         after_state = res.get("after_state") or {}
         after_shot = res.get("after_shot") or ""
         before_shot = res.get("before_shot") or ""
+        if res.get("timing"):
+            self._last_timing = res["timing"]
         self._latest_view.update({
             "url": after_state.get("url", self._latest_view.get("url", "")),
             "title": after_state.get("title", self._latest_view.get("title", "")),
@@ -802,6 +875,11 @@ class SkydiveAgentController:
             "after_shot": after_shot,
             "active_shot": after_shot or before_shot,
             "coords": [x, y],
+            "box": res.get("box"),
+            "target_label": res.get("target_label", ""),
+            "frame_gen": after_state.get("frame_gen", self._latest_view.get("frame_gen", 1)),
+            "ax_count": after_state.get("ax_count", self._latest_view.get("ax_count", 0)),
+            "timing": res.get("timing") or {},
             "device": "manual-xy",
             "latency_ms": 0.0,
         })
@@ -819,8 +897,8 @@ class SkydiveAgentController:
             "title": st.get("title", ""),
             "after_shot": shot,
             "active_shot": shot,
-            "before_shot": "",
-            "coords": None,
+            "frame_gen": st.get("frame_gen", self._latest_view.get("frame_gen", 1)),
+            "ax_count": st.get("ax_count", self._latest_view.get("ax_count", 0)),
         })
         self.emit("state", self.state_snapshot())
         return {"ok": True, "state": st, "shot": shot}
@@ -1002,6 +1080,21 @@ class SkydiveAgentController:
                 latency = float(dex.get("latency_ms") or 0.0)
                 probs = dex.get("task_status_probs")
 
+                if res.get("guardian_required"):
+                    self._pending_guardian = res.get("guardian")
+                    self._latest_view.update({
+                        "before_shot": res.get("before_shot", ""),
+                        "active_shot": res.get("before_shot", ""),
+                        "coords": res.get("coords"),
+                        "box": res.get("box"),
+                        "target_label": (res.get("guardian") or {}).get("target_label", ""),
+                    })
+                    self.emit("state", self.state_snapshot())
+                    continue
+
+                if res.get("timing"):
+                    self._last_timing = res["timing"]
+
                 if before_shot and coords:
                     self._latest_view.update({
                         "url": after_state.get("url", ""),
@@ -1010,6 +1103,11 @@ class SkydiveAgentController:
                         "after_shot": after_shot,
                         "active_shot": before_shot,
                         "coords": list(coords),
+                        "box": res.get("box"),
+                        "target_label": res.get("target_label", ""),
+                        "frame_gen": after_state.get("frame_gen", self._latest_view.get("frame_gen", 1)),
+                        "ax_count": after_state.get("ax_count", self._latest_view.get("ax_count", 0)),
+                        "timing": res.get("timing") or {},
                         "device": device,
                         "latency_ms": round(latency, 1),
                         "last_instruction": inp.get("instruction", short_tool),
@@ -1285,6 +1383,23 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send_json({"ok": False, "error": str(e)}, status=500)
 
+        if path == "/api/frame":
+            if BROWSER_TARGET["mode"] != "mac":
+                return self._send_json({"ok": False, "error": "Live frame only in Mac mode"}, status=404)
+            try:
+                base = LOCAL_MCP_URL.rsplit("/mcp", 1)[0]
+                with urllib.request.urlopen(f"{base}/frame.jpg", timeout=5) as r:
+                    jpg = r.read()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpg)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(jpg)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=502)
+            return
+
         if path == "/api/shot":
             shot_path = (qs.get("path") or [""])[0]
             try:
@@ -1350,8 +1465,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(CONTROLLER.submit_command(body.get("text", "")))
 
         if path == "/api/stop":
-            CONTROLLER.stop_current()
+            CONTROLLER.send_nack()
             return self._send_json({"ok": True})
+
+        if path == "/api/nack":
+            return self._send_json(CONTROLLER.send_nack())
+
+        if path == "/api/guardian/resolve":
+            try:
+                return self._send_json(CONTROLLER.resolve_guardian(body.get("decision", "reject")))
+            except Exception as e:
+                return self._send_json({"ok": False, "error": str(e)}, status=502)
 
         if path == "/api/reset":
             CONTROLLER.reset_session()
