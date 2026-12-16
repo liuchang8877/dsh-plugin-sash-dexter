@@ -123,6 +123,9 @@ bash examples/test_03_xiaohongshu.sh
 ```
 执行过程会自动完成：**切换上传图文 → `browser_upload` 装载封面 → `Dexter-1 0.8B` 视觉定位标题与正文框 → 填写中文标题与正文 → 截屏验收并安全停在「发布」按钮前**。运行中途你可以在命令行输入框随时打字回车，实时打断并改道。
 
+### 示例 4：SOCKS5 内网隧道连接 + 5v5 3D MOBA 实战（含 GIF 动态图解）
+完整图文教程与 5Hz 纯视觉微操脚本见：[docs/GUIDE_SOCKS5_AND_MOBA.md](docs/GUIDE_SOCKS5_AND_MOBA.md) · [examples/moba_pilot.py](examples/moba_pilot.py)
+
 ---
 
 ## 6. 目录结构
