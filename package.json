@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-sash-dexter",
-  "version": "0.2.0",
-  "description": "DeepSeek Harness (dsh 0.3) Cordis plugin for Lumine2 SASH dual-window memory + Dexter-1 0.8B visual browser control with Dexter Studio UI.",
+  "version": "0.3.0",
+  "description": "DeepSeek Harness (dsh 0.3) Dual-Engine browser plugin: Blood Browser Fast-Lane + Lumine2 SASH + Mac Chrome & Dexter-1 0.8B visual Heavy-Lane.",
   "type": "module",
   "main": "./index.js",
   "exports": {

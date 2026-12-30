@@ -19,6 +19,19 @@
 | **小脑（视觉点击）** | `Dexter-1 0.8B`（OpenAI 兼容网关） | 直接看 `1280×800` 画面输出精确点击坐标 `(x, y)` | 双卡 RTX 4000 (8GB) 实测 **~770–790ms / 次**，支持双卡轮询并发 |
 | **执行器与工作台** | `mac_chrome_mcp.py` + `Dexter Studio` | 接管本机常规网络下的可见 Chrome，在 `http://127.0.0.1:8090` 实时展示直播画布、虚拟光标、省流洞察与一键手动接管 | 彻底规避无头机房 IP 300012 风控，支持图文上传与代码级安全护栏 |
 
+### v0.3.0 双引擎架构：Blood Browser 轻快通道 + Mac Chrome & Dexter-1 0.8B 重交互通道
+
+在不破坏原有「SASH 双窗 + Mac 可见 Chrome + Dexter-1 0.8B」链路的前提下，引入 26 MB 单文件无头浏览器 [`blood-browser`](https://github.com/context-dot-dev/blood-browser) 作为**轻快批量通道**，由 `index.js` 原生工具 `sash_engine_route` 确定性分流：
+
+| 通道 | 底层引擎 | 适用场景 | 实测指标（Apple Silicon 本地冒烟） |
+| --- | --- | --- | --- |
+| **Fast Lane（轻快批量）** | `blood_browser` MCP (`127.0.0.1:9225/mcp`) | 公开文档/文章阅读、批量抓取转 Markdown/Links/Extract、本地开发页检查 | 启动 `7.3 ms`、内存 `~5.7 MB`、CDP 11/11 全过、截屏 `4.4 ms` |
+| **Heavy Lane（重交互）** | `dexter_browser` (`mac_chrome_mcp.py` + `Dexter-1 0.8B`) | 小红书/公众号/X 等反爬或登录站、图文上传、Canvas/游戏、人工接管与 Guardian 审批 | 规避机房风控，绝不把 Cookie/密码交给无安全审计的 pre-alpha 无头内核 |
+
+- **一键启动双引擎**：`bash scripts/03_start_mac_studio.sh` 默认同时拉起 `Mac Chrome MCP (8001)` + `Blood Browser MCP (9225)` 并透传 SSH 反向隧道（设 `ENABLE_BLOOD_FASTLANE=0` 可随时关闭）。
+- **独立拉起 Blood Fast-Lane**：`bash scripts/04_start_blood_fastlane.sh`（默认 MCP `9225`；加 `--mode cdp` 可在 `9224` 作为 `headless_mcp.py` 的超轻量 CDP 平替，已内置 `PUT /json/new` 自动建页）。
+- **端到端自测**：`python3 examples/test_04_blood_dual_engine.py`。
+
 ### v0.2 借鉴 Skydive 逆向原理落地的 6 项核心升级（全跨平台，不依赖 macOS 私有 API）
 1. **实时低延迟画面流 + 帧代际栅栏 (`DisplayFrameFence`)**：`/frame.jpg` 与 `/stream.mjpg` 持续输出 `1280×800` 直播画面；页面跳转或用户手动抢占时立即递增 `frame_gen`，推理返回若发现画面已变更直接拦截过期点击（`StaleDisplayInput`）。
 2. **精简 AX 语义树增量 Diff + 混合定位**：每步 `~16ms` 提取可见交互控件（带精确 `1280×800` 包围盒与焦点状态）并只传相对上一帧的增量 Diff；常规控件走 `Dexter-1 0.8B`（`~0.79s`）快点，窄输入框/无文字图标自动回退 `browser_click_node / browser_click_xy`，彻底消灭死循环重试。

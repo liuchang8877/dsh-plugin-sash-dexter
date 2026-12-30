@@ -1,19 +1,19 @@
 /**
- * dsh-plugin-sash-dexter (v0.2.0 — Skydive Architecture Edition)
+ * dsh-plugin-sash-dexter (v0.3.0 — Dual-Engine Edition)
  * Native DeepSeek Harness (dsh 0.3) Cordis Plugin
  *
- * Implements Skydive-inspired engineering primitives without OS private APIs:
- *   1. SQLite (user_version=4) persistent state with optimistic-lock state_revision,
- *      VFS `files` table (memory.md, preferences.md, task notes), and `history_blobs`.
- *   2. Native dsh tools:
- *        - sash_dexter_health   (live Chrome CDP, DisplayFrameFence gen, AX count, Dexter-1)
- *        - sash_dexter_budget   (calibrated SASH dual-window token savings)
- *        - sash_vfs_list        (list persistent VFS memory files)
- *        - sash_vfs_read        (read cross-session memory / preferences / task notes)
- *        - sash_vfs_write       (write or append persistent VFS files in SQLite)
- *        - sash_history_page    (paginated on-demand history recall from history_blobs)
- *   3. System prompt protocol for SASH dual-window + hybrid Dexter-1/AX grounding +
- *      DisplayFrameFence + SecureInputFocus + ClickPacing hard guardrails.
+ * Dual-Engine Browser Architecture:
+ *   - Fast Lane  (`blood_browser` MCP, ~26 MB single binary, ~5-20ms, ~5 MB RAM):
+ *       Public docs/articles/search, batch scraping/Markdown/extract, local dev smoke checks.
+ *   - Heavy Lane (`dexter_browser` Mac visible Chrome + Dexter-1 0.8B + DisplayFrameFence):
+ *       Auth/login/QR/anti-bot platforms (Xiaohongshu, WeChat MP, X), visual/Canvas/game UI,
+ *       file uploads, ClickPacing Guardian confirmation, and human live takeover.
+ *
+ * Native dsh tools:
+ *   - sash_engine_route    (deterministic Fast-Lane vs Heavy-Lane routing with safety rules)
+ *   - sash_dexter_health   (live dual-engine health: Mac Chrome/Dexter-1 + Blood Browser MCP)
+ *   - sash_dexter_budget   (calibrated SASH dual-window token savings)
+ *   - sash_vfs_list / sash_vfs_read / sash_vfs_write / sash_history_page (SQLite VFS)
  */
 
 import fs from "node:fs";
@@ -29,12 +29,164 @@ function resolveConfig(raw = {}) {
   const defaultDb = path.join(process.env.DSH_HOME || path.join(os.homedir(), ".dsh-sash"), "sash_vfs.sqlite");
   return {
     mcpUrl: typeof raw.mcpUrl === "string" && raw.mcpUrl.trim() ? raw.mcpUrl.trim() : "http://127.0.0.1:8001/mcp",
+    bloodMcpUrl: typeof raw.bloodMcpUrl === "string" && raw.bloodMcpUrl.trim() ? raw.bloodMcpUrl.trim() : "http://127.0.0.1:9225/mcp",
+    bloodEnabled: raw.bloodEnabled !== false,
     strategy: typeof raw.strategy === "string" ? raw.strategy : "sash_web_compact_upper",
     thinkInterval: Number.isFinite(Number(raw.thinkInterval)) ? Math.max(1, Math.min(6, Number(raw.thinkInterval))) : 4,
     safePublishGuard: raw.safePublishGuard !== false,
     uploadHint: typeof raw.uploadHint === "string" ? raw.uploadHint.trim() : "xhs-demo-cover.png",
     dbPath: typeof raw.dbPath === "string" && raw.dbPath.trim() ? raw.dbPath.trim() : defaultDb,
   };
+}
+
+const HEAVY_ONLY_DOMAINS = [
+  "xiaohongshu.com",
+  "creator.xiaohongshu.com",
+  "mp.weixin.qq.com",
+  "weixin.qq.com",
+  "x.com",
+  "twitter.com",
+  "douyin.com",
+  "creator.douyin.com",
+  "bilibili.com",
+  "zhihu.com",
+  "taobao.com",
+  "tmall.com",
+  "jd.com",
+  "weibo.com",
+  "linkedin.com",
+  "instagram.com",
+  "facebook.com",
+  "tiktok.com",
+  "alipay.com",
+  "paypal.com",
+  "stripe.com",
+];
+
+const HEAVY_INTENT_RE =
+  /登录|扫码|账号|密码|cookie|发布|草稿|上传|支付|下单|付款|删除|验证码|滑块|小红书|公众号|推特|抖音|游戏|画布|视频|音频|截屏点击|人工接管|login|signin|sign-in|auth|oauth|publish|draft|upload|checkout|pay|payment|captcha|canvas|webgl|video|audio|game|moba/i;
+
+const FAST_INTENT_RE =
+  /抓取|批量|爬虫|调研|搜索|文档|提取|摘要|正文|链接|markdown|scrape|crawl|batch|extract|links|docs|readme|search|rss|json|html|smoke/i;
+
+export function routeBrowserEngine(input = {}, bloodAvailable = true) {
+  const rawUrl = String(input.url || "").trim();
+  const intent = String(input.intent || "").trim();
+  const requiresLogin = Boolean(input.requiresLogin);
+  const requiresVisual = Boolean(input.requiresVisual);
+  const batchCount = Number.isFinite(Number(input.batchCount)) ? Math.max(1, Math.round(Number(input.batchCount))) : 1;
+
+  let hostname = "";
+  if (rawUrl) {
+    try {
+      const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      hostname = new URL(normalized).hostname.toLowerCase();
+    } catch {
+      hostname = rawUrl.toLowerCase();
+    }
+  }
+
+  const matchedHeavyDomain = HEAVY_ONLY_DOMAINS.find((d) => hostname === d || hostname.endsWith(`.${d}`));
+  const reasons = [];
+
+  if (matchedHeavyDomain) {
+    reasons.push(`domain '${matchedHeavyDomain}' enforces anti-bot/login controls (Blood Browser has no stealth and no TLS security audit)`);
+  }
+  if (requiresLogin) {
+    reasons.push("task requires login/cookies/secrets (never send credentials through unaudited pre-alpha headless TLS)");
+  }
+  if (requiresVisual) {
+    reasons.push("task requires visual pixel accuracy, Canvas/WebGL, media playback, or Dexter-1 0.8B grounding");
+  }
+  if (HEAVY_INTENT_RE.test(intent)) {
+    reasons.push("intent matches auth/publish/upload/visual/media workflow requiring visible Chrome + Guardian guardrails");
+  }
+
+  if (reasons.length > 0) {
+    return {
+      engine: "dexter_browser",
+      lane: "heavy_interactive",
+      mcpPrefix: "mcp__dexter_browser__",
+      recommendedTools: ["browser_state", "browser_vclick", "browser_click_node", "browser_type", "browser_upload"],
+      reasons,
+      fallback: "none (do not downgrade auth/anti-bot/publish tasks to blood_browser)",
+    };
+  }
+
+  if (!bloodAvailable) {
+    return {
+      engine: "dexter_browser",
+      lane: "heavy_interactive",
+      mcpPrefix: "mcp__dexter_browser__",
+      recommendedTools: ["browser_open", "browser_state", "browser_vclick"],
+      reasons: ["blood_browser fast-lane is disabled or unreachable; falling back to dexter_browser"],
+      fallback: "start blood-browser via scripts/04_start_blood_fastlane.sh",
+    };
+  }
+
+  const fastReasons = [];
+  if (batchCount >= 2) fastReasons.push(`batch workload (${batchCount} pages) benefits from Blood Browser ~5 MB RAM and ~5-20ms render`);
+  if (hostname === "127.0.0.1" || hostname === "localhost") fastReasons.push("local loopback dev/test target works cleanly on fast headless lane");
+  if (FAST_INTENT_RE.test(intent)) fastReasons.push("public read/extract/search workload needs zero 1280x800 screenshot tokens");
+  if (fastReasons.length === 0) fastReasons.push("public non-authenticated page with no anti-bot/visual constraints -> default to fast headless lane");
+
+  return {
+    engine: "blood_browser",
+    lane: "fast_headless",
+    mcpPrefix: "mcp__blood_browser__",
+    recommendedTools: ["goto", "markdown", "tree", "extract", "links", "click", "fill"],
+    reasons: fastReasons,
+    fallback: "if page blocks bots or layout diverges from Chrome, escalate immediately to mcp__dexter_browser__",
+  };
+}
+
+export async function probeBloodMcp(bloodMcpUrl) {
+  const t0 = Date.now();
+  try {
+    const res = await fetch(bloodMcpUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "sash-dexter-health", version: "0.3.0" },
+        },
+      }),
+      signal: AbortSignal.timeout(2500),
+    });
+    const latencyMs = Date.now() - t0;
+    if (!res.ok) {
+      return { ok: false, mcpUrl: bloodMcpUrl, latencyMs, protocol: "", error: `HTTP ${res.status}` };
+    }
+    const sid = res.headers.get("mcp-session-id") || res.headers.get("Mcp-Session-Id") || "";
+    const text = await res.text();
+    let protocol = "";
+    try {
+      const parsed = JSON.parse(text);
+      protocol = String(parsed?.result?.protocolVersion || "2025-11-25");
+    } catch {
+      protocol = text.includes("protocolVersion") ? "2025-11-25" : "streamable-http";
+    }
+    if (sid) {
+      fetch(bloodMcpUrl, { method: "DELETE", headers: { "Mcp-Session-Id": sid }, signal: AbortSignal.timeout(1000) }).catch(() => {});
+    }
+    return { ok: true, mcpUrl: bloodMcpUrl, latencyMs, protocol, error: "" };
+  } catch (err) {
+    return {
+      ok: false,
+      mcpUrl: bloodMcpUrl,
+      latencyMs: Date.now() - t0,
+      protocol: "",
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 class LocalSashVfsStore {
@@ -168,13 +320,16 @@ class LocalSashVfsStore {
 
 function buildSashPrompt(cfg) {
   const lines = [
-    "## Skydive-Grade SASH + Dexter-1 Visual Browser Protocol (dsh-plugin-sash-dexter v0.2)",
+    "## Dual-Engine SASH + Dexter-1 Visual Browser Protocol (dsh-plugin-sash-dexter v0.3)",
     `- Memory regime: \`${cfg.strategy}\` (slow visual verification every ${cfg.thinkInterval} steps or on URL jump / unexpected UI).`,
-    "- Hybrid grounding: prefer `mcp__dexter_browser__browser_vclick` (Dexter-1 0.8B visual cerebellum, ~0.8s). Each tool response also returns pruned `ax_diff` nodes with `#id` and `(x, y)` centers; if an unlabeled icon misses once, immediately switch to `browser_click_node(id)` or `browser_click_xy(x, y)` instead of repeating `browser_vclick`.",
+    "- Dual-Engine Routing (call `sash_engine_route` when unsure):",
+    "  1. **Fast Lane (`mcp__blood_browser__*`: `goto`, `markdown`, `tree`, `links`, `extract`, `click`, `fill`)**: prefer for public articles/docs, batch scraping/research, structured extraction, and non-visual localhost checks (~5-20ms, ~5 MB RAM, zero screenshot tokens). If a site blocks bots or renders inconsistently, escalate immediately to `mcp__dexter_browser__*`.",
+    "  2. **Heavy Interactive Lane (`mcp__dexter_browser__*`: Mac visible Chrome + Dexter-1 0.8B)**: REQUIRED for Xiaohongshu / WeChat MP / X / Douyin / any login, QR scan, cookies, secrets, file upload, Canvas/WebGL/video, human takeover, or publish workflow. NEVER send credentials or private cookies to `blood_browser`.",
+    "- Hybrid grounding on Heavy Lane: prefer `mcp__dexter_browser__browser_vclick` (Dexter-1 0.8B visual cerebellum, ~0.8s). Each tool response also returns pruned `ax_diff` nodes with `#id` and `(x, y)` centers; if an unlabeled icon misses once, immediately switch to `browser_click_node(id)` or `browser_click_xy(x, y)` instead of repeating `browser_vclick`.",
     "- DisplayFrameFence (`stale_input: true`): if the page jumped or the user physically took over during inference, re-read `browser_state` once and replan cleanly.",
     "- Hard guardrails: `SecureInputFocus` blocks auto-typing into password fields; `ClickPacing` pauses high-risk actions (Publish / Delete / Pay) for user confirmation in Dexter Studio. Never try to circumvent either guardrail.",
     "- Local VFS Memory: use `sash_vfs_list` / `sash_vfs_read` / `sash_vfs_write` to persist user preferences (`preferences.md`), long-term facts (`memory.md`), or task notes (`task/notes.md`), and `sash_history_page` for on-demand history recall.",
-    "- Uploads: use `browser_upload(file_paths, selector)` for files in the uploads folder" + (cfg.uploadHint ? ` (e.g. \`${cfg.uploadHint}\`).` : "."),
+    "- Uploads: use `mcp__dexter_browser__browser_upload(file_paths, selector)` for files in the uploads folder" + (cfg.uploadHint ? ` (e.g. \`${cfg.uploadHint}\`).` : "."),
   ];
   if (cfg.safePublishGuard) {
     lines.push(
@@ -236,14 +391,49 @@ export async function apply(ctx, rawConfig) {
 
   const tools = [
     {
+      name: "sash_engine_route",
+      description: "Deterministically choose between Blood Browser Fast-Lane (public/batch/markdown/localhost) and Mac Chrome + Dexter-1 0.8B Heavy-Lane (login/anti-bot/visual/upload/publish).",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Target URL or hostname (optional)" },
+          intent: { type: "string", description: "Plain description of what the user wants to do on the page" },
+          requiresLogin: { type: "boolean", description: "True if task needs credentials, cookies, or QR login" },
+          requiresVisual: { type: "boolean", description: "True if task needs exact Chrome visual layout, Canvas/WebGL, video, or Dexter-1 0.8B visual clicks" },
+          batchCount: { type: "integer", minimum: 1, maximum: 500, description: "Number of pages to process" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        schema: {
+          type: "object",
+          properties: {
+            engine: { type: "string" },
+            lane: { type: "string" },
+            mcpPrefix: { type: "string" },
+            recommendedTools: { type: "array", items: { type: "string" } },
+            reasons: { type: "array", items: { type: "string" } },
+            fallback: { type: "string" },
+          },
+          required: ["engine", "lane", "mcpPrefix", "reasons"],
+        },
+        render: jsonRender,
+      },
+      async execute(args = {}) {
+        const bloodState = cfg.bloodEnabled ? await probeBloodMcp(cfg.bloodMcpUrl) : { ok: false };
+        return routeBrowserEngine(args, bloodState.ok);
+      },
+    },
+    {
       name: "sash_dexter_health",
-      description: "Check live connectivity of Chrome MCP, DisplayFrameFence generation, AX cache, VFS SQLite revision, and Dexter-1 0.8B.",
+      description: "Check live dual-engine connectivity: Mac Chrome / Dexter-1 0.8B Heavy-Lane + Blood Browser Fast-Lane MCP + VFS SQLite.",
       parameters: { type: "object", properties: {}, additionalProperties: false },
       output: {
         schema: {
           type: "object",
           properties: {
             ok: { type: "boolean" },
+            dualEngineReady: { type: "boolean" },
             version: { type: "string" },
             healthUrl: { type: "string" },
             mode: { type: "string" },
@@ -255,6 +445,7 @@ export async function apply(ctx, rawConfig) {
             vfsStateRevision: { type: "integer" },
             vfsFileCount: { type: "integer" },
             strategy: { type: "string" },
+            bloodBrowser: { type: "object" },
             error: { type: "string" },
           },
           required: ["ok", "healthUrl", "strategy"],
@@ -263,41 +454,38 @@ export async function apply(ctx, rawConfig) {
       },
       async execute() {
         const files = vfs.listFiles();
-        try {
-          const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
-          const data = await res.json();
-          return {
-            ok: data.status === "ok",
-            version: String(data.version || "0.2.0"),
-            healthUrl,
-            mode: String(data.mode || "headless-chromium"),
-            cdpConnected: Boolean(data.cdp_connected),
-            activeUrl: String(data.active_url || ""),
-            frameGen: Number(data.frame_gen || 0),
-            nackCount: Number(data.nack_count || 0),
-            axNodesCached: Number(data.ax_nodes_cached || 0),
-            vfsStateRevision: vfs.getRevision(),
-            vfsFileCount: files.length,
-            strategy: cfg.strategy,
-            error: "",
-          };
-        } catch (err) {
-          return {
-            ok: false,
-            version: "0.2.0",
-            healthUrl,
-            mode: "unreachable",
-            cdpConnected: false,
-            activeUrl: "",
-            frameGen: 0,
-            nackCount: 0,
-            axNodesCached: 0,
-            vfsStateRevision: vfs.getRevision(),
-            vfsFileCount: files.length,
-            strategy: cfg.strategy,
-            error: err instanceof Error ? err.message : String(err),
-          };
-        }
+        const bloodPromise = cfg.bloodEnabled
+          ? probeBloodMcp(cfg.bloodMcpUrl)
+          : Promise.resolve({ ok: false, mcpUrl: cfg.bloodMcpUrl, latencyMs: 0, protocol: "", error: "disabled" });
+        const dexterPromise = (async () => {
+          try {
+            const res = await fetch(healthUrl, { signal: AbortSignal.timeout(5000) });
+            const data = await res.json();
+            return { ok: data.status === "ok", data, error: "" };
+          } catch (err) {
+            return { ok: false, data: {}, error: err instanceof Error ? err.message : String(err) };
+          }
+        })();
+
+        const [bloodBrowser, dexter] = await Promise.all([bloodPromise, dexterPromise]);
+        const data = dexter.data || {};
+        return {
+          ok: dexter.ok || bloodBrowser.ok,
+          dualEngineReady: Boolean(dexter.ok && bloodBrowser.ok),
+          version: String(data.version || "0.3.0"),
+          healthUrl,
+          mode: dexter.ok ? String(data.mode || "headless-chromium") : bloodBrowser.ok ? "blood-fastlane-only" : "unreachable",
+          cdpConnected: Boolean(data.cdp_connected),
+          activeUrl: String(data.active_url || ""),
+          frameGen: Number(data.frame_gen || 0),
+          nackCount: Number(data.nack_count || 0),
+          axNodesCached: Number(data.ax_nodes_cached || 0),
+          vfsStateRevision: vfs.getRevision(),
+          vfsFileCount: files.length,
+          strategy: cfg.strategy,
+          bloodBrowser,
+          error: dexter.error,
+        };
       },
     },
     {
@@ -449,5 +637,5 @@ export async function apply(ctx, rawConfig) {
     return () => {
       for (const off of offs) off();
     };
-  }, "sash-dexter-browser: v0.2 tools");
+  }, "sash-dexter-browser: v0.3 dual-engine tools");
 }

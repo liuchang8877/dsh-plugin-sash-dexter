@@ -1,4 +1,4 @@
-# dsh 0.3 Profile Patch — SASH Dual-Window + Dexter-1 0.8B Browser Plugin
+# dsh 0.3 Profile Patch — Dual-Engine Browser Plugin (Blood Fast-Lane + Mac Chrome & Dexter-1 0.8B)
 # Place at: $DSH_HOME/profiles/headless/cordis.patch.yml
 
 - id: agent-default-model
@@ -7,7 +7,7 @@
     model: deepseek-flash
 
 - insert:
-    # 1. Visual Browser MCP (8001 = Mac visible Chrome via SSH reverse tunnel; 8000 = Linux headless Chromium)
+    # 1. Heavy Interactive Lane: Visual Browser MCP (8001 = Mac visible Chrome; 8000 = Linux headless)
     - id: dexter-browser-mcp
       name: "@deepseek-ai/dsh-mcp-client"
       config:
@@ -22,11 +22,28 @@
           maxDelayMs: 30000
           maxAttempts: 20
 
-    # 2. Native SASH + Dexter-1 Cordis Plugin (systemPrompt protocol + health & budget tools + safe publish guard)
+    # 2. Fast Headless Lane: Blood Browser MCP (26 MB single binary, ~5-20ms, public/batch/markdown/extract)
+    - id: blood-browser-mcp
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: blood_browser
+        transport: streamable-http
+        url: http://127.0.0.1:9225/mcp
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+        reconnect:
+          enabled: true
+          initialDelayMs: 1000
+          maxDelayMs: 30000
+          maxAttempts: 20
+
+    # 3. Native Dual-Engine SASH + Dexter-1 Cordis Plugin (routing + dual health + budget + SQLite VFS)
     - id: sash-dexter-browser
       name: "dsh-plugin-sash-dexter"
       config:
         mcpUrl: http://127.0.0.1:8001/mcp
+        bloodMcpUrl: http://127.0.0.1:9225/mcp
+        bloodEnabled: true
         strategy: sash_web_compact_upper
         thinkInterval: 4
         safePublishGuard: true

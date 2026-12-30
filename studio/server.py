@@ -37,6 +37,7 @@ ENV_PATH = (REPO_ROOT / ".env") if (REPO_ROOT / ".env").exists() else (BASE_DIR 
 ALLOWED_SHOT_PREFIX = os.environ.get("DEXTER_REMOTE_SHOT_PREFIX", "/home/user/dexter-test/browser-mcp/shots/")
 LOCAL_SHOT_DIR = (REPO_ROOT / "local-shots").resolve()
 LOCAL_MCP_URL = os.environ.get("LOCAL_MCP_URL", "http://127.0.0.1:8001/mcp")
+BLOOD_MCP_URL = os.environ.get("BLOOD_MCP_URL", "http://127.0.0.1:9225/mcp")
 REMOTE_SSH_HOST = os.environ.get("DEXTER_SSH_HOST", "")
 REMOTE_ISOLATED_DSH = os.environ.get("DEXTER_REMOTE_DSH_HEADLESS", "~/dexter-test/sash-dsh/run-dsh.sh")
 REMOTE_ISOLATED_DSH_MAC = os.environ.get("DEXTER_REMOTE_DSH_MAC", "~/dexter-test/sash-dsh/run-dsh-mac.sh")
@@ -482,6 +483,41 @@ class McpBrowserClient:
         except Exception:
             dsh_ok = False
 
+        blood_ok = False
+        blood_latency_ms = 0.0
+        try:
+            tb0 = time.perf_counter()
+            breq = urllib.request.Request(
+                BLOOD_MCP_URL,
+                data=json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "dexter-studio", "version": "0.3.0"},
+                    },
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(breq, timeout=2.5) as br:
+                blood_ok = br.status == 200
+                blood_latency_ms = round((time.perf_counter() - tb0) * 1000, 1)
+                bsid = br.headers.get("Mcp-Session-Id") or br.headers.get("mcp-session-id")
+                if bsid:
+                    try:
+                        dreq = urllib.request.Request(BLOOD_MCP_URL, headers={"Mcp-Session-Id": bsid}, method="DELETE")
+                        urllib.request.urlopen(dreq, timeout=1.0).close()
+                    except Exception:
+                        pass
+        except Exception:
+            blood_ok = False
+
         return {
             "dexter_v1_url": DEXTER_V1_URL,
             "dexter_ok": dexter_ok,
@@ -489,6 +525,10 @@ class McpBrowserClient:
             "mcp_url": LOCAL_MCP_URL if BROWSER_TARGET["mode"] == "mac" else DEXTER_MCP_URL,
             "browser_target": BROWSER_TARGET["mode"],
             "mcp_ok": mcp_ok,
+            "blood_mcp_url": BLOOD_MCP_URL,
+            "blood_ok": blood_ok,
+            "blood_latency_ms": blood_latency_ms,
+            "dual_engine_ready": bool(mcp_ok and blood_ok),
             "dsh_ok": dsh_ok,
             "current_url": page_url,
             "brain_engine": BRAIN_CONFIG["engine"],

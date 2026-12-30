@@ -70,24 +70,35 @@ def load_primary_api_key() -> str:
 
 
 async def get_page_ws_url() -> tuple[str, str]:
-    """Select the persistent main page target from dexter-chromium.service (never spawns blank browser)."""
+    """Select the persistent main page target from Chromium or Blood Browser CDP."""
     global _active_target_id
     async with httpx.AsyncClient(timeout=5.0) as client:
         r = await client.get(f"{CDP_HTTP}/json/list")
         r.raise_for_status()
         targets = r.json()
 
-    pages = [
-        t for t in targets
-        if t.get("type") == "page"
-        and t.get("webSocketDebuggerUrl")
-        and not str(t.get("url", "")).startswith("chrome-extension://")
-        and not str(t.get("url", "")).startswith("devtools://")
-    ]
+        pages = [
+            t for t in targets
+            if t.get("type") == "page"
+            and t.get("webSocketDebuggerUrl")
+            and not str(t.get("url", "")).startswith("chrome-extension://")
+            and not str(t.get("url", "")).startswith("devtools://")
+        ]
+        # Fresh `blood-browser serve --cdp` starts with 0 page targets until PUT /json/new
+        if not pages:
+            try:
+                rn = await client.put(f"{CDP_HTTP}/json/new")
+                if rn.status_code == 200:
+                    created = rn.json()
+                    if created.get("webSocketDebuggerUrl"):
+                        pages = [created]
+            except Exception:
+                pass
+
     if not pages:
         raise RuntimeError(
             f"No active browser page target found at {CDP_HTTP}. "
-            "Check systemctl --user status dexter-chromium.service."
+            "Check dexter-chromium.service or blood-browser serve --cdp."
         )
 
     if _active_target_id:
